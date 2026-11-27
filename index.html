@@ -9,14 +9,19 @@
   #ui{position:absolute;top:14px;left:14px;display:flex;gap:6px;flex-wrap:wrap;z-index:2}
   #ui button{font:13px Georgia,serif;letter-spacing:.06em;padding:7px 12px;border:1px solid #9aa4aa;background:rgba(255,255,255,.92);border-radius:4px;cursor:pointer;color:#333}
   #ui button.on{background:#3c4a52;color:#fff;border-color:#3c4a52}
-  #hint{position:absolute;bottom:12px;left:14px;font:12px Georgia,serif;color:#55606a;z-index:2}
-  #title{position:absolute;top:16px;right:18px;font:italic 15px Georgia,serif;letter-spacing:.2em;color:#3c4a52;z-index:2}
+  #hint{position:absolute;bottom:12px;left:14px;font:12px Georgia,serif;color:#55606a;z-index:2;pointer-events:none}
+  #title{position:absolute;top:16px;right:18px;font:italic 15px Georgia,serif;letter-spacing:.2em;color:#3c4a52;z-index:2;pointer-events:none}
   #flag{position:absolute;display:none;z-index:3;pointer-events:none;width:0;height:0}
   #flag .pole{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
   #flag .pole line{stroke:#3c4a52;stroke-width:2;stroke-dasharray:1 4;stroke-linecap:round}
   #flag .pole circle{fill:#3c4a52}
   #flag .card{position:absolute;background:rgba(255,255,255,.97);border:1px solid #9aa4aa;border-left:3px solid #3c4a52;border-radius:0 4px 4px 0;padding:8px 12px;font:13px Georgia,serif;color:#333;line-height:1.45;box-shadow:0 3px 10px rgba(0,0,0,.18);white-space:nowrap}
   #flag b{display:inline-block;min-width:82px;color:#3c4a52;font-weight:normal;letter-spacing:.04em}
+  @media (pointer:coarse){   /* touch screens: one swipeable toolbar row, so the title and the panels placed below it don't cover buttons */
+    #ui{right:14px;flex-wrap:nowrap;overflow-x:auto}
+    #ui button{flex:none}
+    #title{top:56px}
+  }
 </style>
 </head>
 <body>
@@ -6172,6 +6177,21 @@ const saveCameraState=()=>{
     const mv=p.clone().sub(camera.position).multiplyScalar(s); camera.position.add(mv); controls.target.add(mv);
     const fw=controls.target.clone().sub(camera.position).normalize(); controls.target.copy(camera.position).addScaledVector(fw,Math.max(1.2,camera.position.distanceTo(p))); };
   renderer.domElement.addEventListener('wheel',e=>{ e.preventDefault(); zoomAt(e,e.deltaY); },{passive:false});
+  // touch: pinch zooms toward the point between the fingers, as the wheel does at the cursor; a double tap acts as a double-click
+  const el=renderer.domElement, fingers=new Map(); let spread=0, lastTap=null;
+  const pair=()=>{ const [a,b]=[...fingers.values()]; return {clientX:(a.x+b.x)/2, clientY:(a.y+b.y)/2, d:Math.hypot(a.x-b.x,a.y-b.y)}; };
+  el.addEventListener('pointerdown',e=>{ if(e.pointerType!=='touch') return; if(e.isPrimary) fingers.clear();
+    fingers.forEach(f=>f.solo=false); fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,x0:e.clientX,y0:e.clientY,t0:e.timeStamp,solo:!fingers.size});
+    spread=fingers.size===2?pair().d:0; });
+  el.addEventListener('pointermove',e=>{ const f=fingers.get(e.pointerId); if(!f) return; f.x=e.clientX; f.y=e.clientY;
+    if(fingers.size!==2||!spread||!controls.enabled) return; const m=pair(); if(!m.d) return;
+    zoomAt(m,100*Math.log(m.d/spread)/Math.log(0.85)); spread=m.d; });   // the wheel dy that scales the distance by the change in finger spread
+  const lift=e=>{ const f=fingers.get(e.pointerId); if(!f) return; fingers.delete(e.pointerId); spread=fingers.size===2?pair().d:0;
+    if(e.type!=='pointerup'||!f.solo||e.timeStamp-f.t0>300||Math.hypot(e.clientX-f.x0,e.clientY-f.y0)>10) return;
+    if(lastTap&&e.timeStamp-lastTap.t<350&&Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<40){ lastTap=null; el.dispatchEvent(new MouseEvent('dblclick',{clientX:e.clientX,clientY:e.clientY,bubbles:true})); }
+    else lastTap={t:e.timeStamp,x:e.clientX,y:e.clientY}; };
+  el.addEventListener('pointerup',lift); el.addEventListener('pointercancel',lift);
+  if(matchMedia('(pointer:coarse)').matches) document.getElementById('hint').textContent='Drag to rotate · Pinch to zoom · Two-finger drag to slide · Double-tap a spot to orbit around it';
   window.__zoomAt=zoomAt; window.__pick=pick;
 }
 { // hover flags are clamped below visible ceilings and clipped by camera occlusion
