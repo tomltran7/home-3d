@@ -3461,7 +3461,8 @@ const fx = p => (p - CX) / S;
 const fz = p => (p - CZ) / S;
 
 const renderer = new THREE.WebGLRenderer({antialias:true}); renderer.localClippingEnabled = true;
-renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.5));
+const PRCAP=matchMedia('(pointer:coarse)').matches?2:1.5;   // most render pixels per screen point: phones' 3x screens look soft at 1.5
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,PRCAP));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -6128,7 +6129,10 @@ const saveCameraState=()=>{
   cameraState.set(camera.projectionMatrix.elements,16);
   cameraStateValid=true;
 };
-(function loop(now){ requestAnimationFrame(loop); if(HOOK.frame) HOOK.frame(performance.now());
+// shortest gap between animation frames = the frame rate the browser allows (Safari's Low Power Mode holds pages at 30 fps)
+// shortcut: learned once per page load, so turning Low Power Mode on mid-visit needs a reload; track a recent window if that matters
+let rafGap=Infinity, rafLast=0;
+(function loop(now){ requestAnimationFrame(loop); if(now&&rafLast) rafGap=Math.min(rafGap,now-rafLast); rafLast=now||0; if(HOOK.frame) HOOK.frame(performance.now());
   if(anim){ anim.t=Math.min(1,anim.t+0.035); const k=anim.t<.5?2*anim.t*anim.t:1-Math.pow(-2*anim.t+2,2)/2;
     camera.position.lerpVectors(anim.fromP,anim.toP,k); controls.target.lerpVectors(anim.fromT,anim.toT,k); if(anim.t>=1) anim=null; }
   let doorsMoving=false;
@@ -6289,9 +6293,9 @@ const FinalShader={uniforms:{tDiffuse:{value:null},exposure:{value:1.0}},
     c*=exposure/0.6;c=I*c;c=fit(c);c=O*c;return clamp(c,0.,1.);}
   vec3 srgb(vec3 c){return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-0.055,step(0.0031308,c));}
   void main(){vec4 t=texture2D(tDiffuse,vUv);gl_FragColor=vec4(srgb(aces(t.rgb)),1.);}`};
-const MAXPR=Math.min(devicePixelRatio,1.5);
+const MAXPR=Math.min(devicePixelRatio,PRCAP);
 const QUALITY=[{pr:MAXPR,ao:'always'},{pr:MAXPR,ao:'settled'},
-  ...[1.25,1,0.85,0.75].filter(pr=>pr<=MAXPR&&Math.abs(pr-MAXPR)>1e-9).map(pr=>({pr,ao:'settled'}))];
+  ...[1.75,1.5,1.25,1,0.85,0.75].filter(pr=>pr<=MAXPR&&Math.abs(pr-MAXPR)>1e-9).map(pr=>({pr,ao:'settled'}))];
 let qualityLevel=0, ema=16.7, lastRenderedAt=0, lastDecisionAt=0, headroomSince=null, lastRenderedHadAO=false;
 const lastStepDown=Array(QUALITY.length).fill(-Infinity);
 const adaptiveOff=/HeadlessChrome/.test(navigator.userAgent)||new URLSearchParams(location.search).has('fixedres');
@@ -6303,13 +6307,14 @@ const applyQuality=()=>{
 const observeFrame=now=>{
   if(lastRenderedAt){ const dt=now-lastRenderedAt; if(dt<=100) ema=ema*0.9+dt*0.1; }
   lastRenderedAt=now;
-  if(ema<17.2&&qualityLevel>0){ if(headroomSince===null) headroomSince=now; }
+  const k=rafGap<Infinity?Math.max(1,Math.round(rafGap/16.7)):1;   // 60 Hz frames per allowed frame: 2 when the browser holds pages at 30 fps
+  if(ema<17.2*k&&qualityLevel>0){ if(headroomSince===null) headroomSince=now; }
   else headroomSince=null;
   if(adaptiveOff||now-lastDecisionAt<1000||document.hidden) return;
   lastDecisionAt=now;
-  if(ema>18.5&&qualityLevel<QUALITY.length-1){
+  if(ema>18.5*k&&qualityLevel<QUALITY.length-1){
     lastStepDown[qualityLevel]=now; qualityLevel++; headroomSince=null; applyQuality();
-  } else if(ema<17.2&&qualityLevel>0&&headroomSince!==null&&now-headroomSince>=4000&&
+  } else if(ema<17.2*k&&qualityLevel>0&&headroomSince!==null&&now-headroomSince>=4000&&
       now-lastStepDown[qualityLevel-1]>=20000){
     qualityLevel--; headroomSince=null; applyQuality();
   }
