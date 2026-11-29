@@ -4788,7 +4788,7 @@ const LRX=1110;   // living room centre line (plan px), halfway between the dini
   const pl=new THREE.Mesh(new THREE.BoxGeometry(TW-1.5/12,PL,TD-1.5/12),face(1,0.05,0,0,0x9a9a9a)); pl.position.y=PL/2; grp.add(pl);   // recessed plinth, reads as a shadow line
   grp.userData.info={name:'RH Rocco Rectangular Coffee Table', color:'White Marble', dims:['64"W x 32"D x 14"H','Weight: 295 lbs (marble)'], price:'$1,705'}; infoItems.push(grp);
 }
-// ---------- dining room: Montecito 84" trestle table (Brown Oak) with 6 Aurelie side chairs + 2 track arm armchairs at the ends (natural), centred in the room, long side parallel to the windows ----------
+// ---------- dining room: Montecito 84" trestle table (Brown Oak) with 6 Aurelie side chairs + 2 track arm armchairs at the ends (natural), centred in the room (layout DEF in furn.js turns the set perpendicular to the windows) ----------
 { const IN=1/12, TW=84*IN, TD=40*IN, TH=30*IN, TT=1.5*IN, OV=12*IN, SX=4.75*IN, LZ=3.5*IN, FH=3*IN, zT=14*IN-LZ/2, zB=zT-3.25*IN, xs=TW/2-OV-SX/2;   // supports 4.75" thick, 50.5" apart, 12" end / 6" side overhang
   const oak=vert=>{ const W=vert?256:2048, H=vert?1024:512, c=document.createElement('canvas'); c.width=W; c.height=H; const g=c.getContext('2d'), R=Math.random, L=vert?H:W, N=vert?W:H;
     g.fillStyle='#4f3b2b'; g.fillRect(0,0,W,H);
@@ -6111,7 +6111,7 @@ const orbitUpdate=controls.update.bind(controls);
 controls.update=function(){ if(HOOK.walking()) return; return orbitUpdate(); };
 let kick=120;
 window.__frames=0;
-window.requestRender=()=>{ kick=Math.max(kick,6); };
+window.requestRender=()=>{ kick=Math.max(kick,6); if(HOOK.invalidate) HOOK.invalidate(); };
 for(const ev of ['pointerdown','pointermove','pointerup','wheel','keydown','keyup','click','resize'])
   window.addEventListener(ev,()=>{ kick=Math.max(kick,6); },true);
 const cameraState=new Float64Array(32);
@@ -6274,6 +6274,14 @@ const xhair=document.createElement('div'); xhair.id='xhair'; document.body.appen
 
 // ---------- realistic rendering ----------
 const R={on:false, comp:null};
+// subtle surface variation: world-space noise nudges roughness and tone so large surfaces aren't uniformly smooth
+{ const L=THREE.ShaderLib.physical, N='varying vec3 vNP;\n';
+  L.vertexShader=N+L.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\n\tvNP=(modelMatrix*vec4(transformed,1.0)).xyz;');
+  L.fragmentShader=N+`float hn3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);float n=dot(i,vec3(1.,57.,113.));
+    vec4 a=fract(sin(vec4(n,n+1.,n+57.,n+58.))*43758.5453),b=fract(sin(vec4(n+113.,n+114.,n+170.,n+171.))*43758.5453);
+    vec4 m=mix(a,b,f.z);vec2 q=mix(m.xy,m.zw,f.y);return mix(q.x,q.y,f.x);}\n`+L.fragmentShader
+    .replace('#include <roughnessmap_fragment>','#include <roughnessmap_fragment>\n\troughnessFactor=clamp(roughnessFactor*(1.+0.16*(hn3(vNP*1.3)-.5)+0.08*(hn3(vNP*6.5)-.5)),0.03,1.);')
+    .replace('#include <color_fragment>','#include <color_fragment>\n\tdiffuseColor.rgb*=1.+0.04*(hn3(vNP*0.5)-.5);'); }
 const pmrem=new THREE.PMREMGenerator(renderer);
 const envTex=pmrem.fromScene(new THREE.RoomEnvironment(),0.04).texture;
 const skyGeo=new THREE.SphereGeometry(900,32,16);
@@ -6292,7 +6300,10 @@ const FinalShader={uniforms:{tDiffuse:{value:null},exposure:{value:1.0}},
     mat3 O=mat3(vec3(1.60475,-0.10208,-0.00327),vec3(-0.53108,1.10813,-0.07276),vec3(-0.07367,-0.00605,1.07602));
     c*=exposure/0.6;c=I*c;c=fit(c);c=O*c;return clamp(c,0.,1.);}
   vec3 srgb(vec3 c){return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-0.055,step(0.0031308,c));}
-  void main(){vec4 t=texture2D(tDiffuse,vUv);gl_FragColor=vec4(srgb(aces(t.rgb)),1.);}`};
+  float h2(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+  void main(){vec4 t=texture2D(tDiffuse,vUv);vec3 c=aces(t.rgb*vec3(1.015,1.,0.975));
+    c=mix(c,c*c*(3.-2.*c),0.12);vec2 v=vUv-.5;c*=1.-0.12*pow(clamp(length(v)*1.3,0.,1.),2.4);
+    c=srgb(c)+(h2(gl_FragCoord.xy)-.5)*(1.5/255.);gl_FragColor=vec4(c,1.);}`};
 const MAXPR=Math.min(devicePixelRatio,PRCAP);
 const QUALITY=[{pr:MAXPR,ao:'always'},{pr:MAXPR,ao:'settled'},
   ...[1.75,1.5,1.25,1,0.85,0.75].filter(pr=>pr<=MAXPR&&Math.abs(pr-MAXPR)>1e-9).map(pr=>({pr,ao:'settled'}))];
@@ -6320,8 +6331,36 @@ const observeFrame=now=>{
   }
 };
 window.__res=()=>({level:qualityLevel,pr:QUALITY[qualityLevel].pr,ao:QUALITY[qualityLevel].ao,ema:+ema.toFixed(1)});
-HOOK.pendingSettledAO=settled=>R.on&&qualityLevel>0&&settled&&!lastRenderedHadAO;
+HOOK.pendingSettledAO=settled=>R.on&&settled&&(R.comp&&R.comp.acc?!ACC.done:qualityLevel>0&&!lastRenderedHadAO);
 
+// progressive still: once the view stops, average jittered frames (sun over its disc, sky from many directions) for soft, window-lit light
+const QV='varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}';
+const qMat=(u,f)=>new THREE.ShaderMaterial({uniforms:u,vertexShader:QV,fragmentShader:f,depthTest:false,depthWrite:false});
+class AccumPass extends THREE.Pass{
+  constructor(type){ super(); const o={type,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,depthBuffer:false};
+    this.a=new THREE.WebGLRenderTarget(1,1,o); this.b=new THREE.WebGLRenderTarget(1,1,o); this.last=new THREE.WebGLRenderTarget(1,1,o);
+    this.mode='capture'; this.k=0; this.w=0; this.enabled=false;
+    this.blendM=qMat({tPrev:{value:null},tCur:{value:null},f:{value:1}},'uniform sampler2D tPrev,tCur;uniform float f;varying vec2 vUv;void main(){gl_FragColor=mix(texture2D(tPrev,vUv),texture2D(tCur,vUv),f);}');
+    this.outM=qMat({tLast:{value:null},tAcc:{value:null},w:{value:0}},'uniform sampler2D tLast,tAcc;uniform float w;varying vec2 vUv;void main(){gl_FragColor=mix(texture2D(tLast,vUv),texture2D(tAcc,vUv),w);}');
+    this.copyM=qMat({t:{value:null}},'uniform sampler2D t;varying vec2 vUv;void main(){gl_FragColor=texture2D(t,vUv);}');
+    this.q=new THREE.FullScreenQuad(null); }
+  setSize(w,h){ this.a.setSize(w,h); this.b.setSize(w,h); this.last.setSize(w,h); }
+  draw(m,rt,r){ this.q.material=m; r.setRenderTarget(rt); this.q.render(r); }
+  render(r,write,read){
+    if(this.mode==='capture'){ this.copyM.uniforms.t.value=read.texture; this.draw(this.copyM,this.last,r); this.needsSwap=false; return; }
+    const B=this.blendM.uniforms; B.tPrev.value=this.a.texture; B.tCur.value=read.texture; B.f.value=1/(this.k+1);
+    this.draw(this.blendM,this.b,r); [this.a,this.b]=[this.b,this.a]; this.k++;
+    const O=this.outM.uniforms; O.tLast.value=this.last.texture; O.tAcc.value=this.a.texture; O.w.value=this.w;
+    this.draw(this.outM,this.renderToScreen?null:write,r); this.needsSwap=true; }
+}
+const halton=(i,b)=>{ let f=1,r=0; for(;i>0;i=Math.floor(i/b)){ f/=b; r+=f*(i%b); } return r; };
+const ACC={n:0,done:false,j:0,N:+Q0('acc')||(matchMedia('(pointer:coarse)').matches?12:24),sunR:0.6*Math.PI/180,sunK:1,skyI:1.2,fill:0.45,env:0.7};
+function Q0(k){ return new URLSearchParams(location.search).get(k); }
+HOOK.invalidate=()=>{ ACC.n=0; ACC.done=false; };
+window.__acc=()=>({n:ACC.n,N:ACC.N,done:ACC.done});
+const envOrig=new WeakMap();
+const setEnv=f=>scene.traverse(o=>{ if(!o.isMesh) return; for(const m of Array.isArray(o.material)?o.material:[o.material]){ if(!m||m.envMapIntensity===undefined) continue;
+  if(!envOrig.has(m)) envOrig.set(m,m.envMapIntensity); m.envMapIntensity=envOrig.get(m)*f; } });
 function makeComposer(){
   const gl2=renderer.capabilities.isWebGL2, hf=gl2&&renderer.extensions.has('EXT_color_buffer_float');
   const pr=renderer.getPixelRatio(), type=hf?THREE.HalfFloatType:THREE.UnsignedByteType;
@@ -6334,9 +6373,11 @@ function makeComposer(){
   ssao.beautyRenderTarget.texture.minFilter=THREE.LinearFilter; ssao.beautyRenderTarget.depthTexture=null;
   ssao.kernelRadius=1.1; ssao.minDistance=0.00002; ssao.maxDistance=0.004;
   comp.addPass(renderPass); comp.addPass(ssao);
+  let acc=null;
+  if(hf){ acc=new AccumPass(type); comp.addPass(acc); }
   const bloom=new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.22,0.5,1.6); comp.addPass(bloom);
   const fin=new THREE.ShaderPass(FinalShader); comp.addPass(fin);
-  return {comp,renderPass,ssao,bloom,fin};
+  return {comp,renderPass,ssao,bloom,fin,acc};
 }
 function setReal(on){
   R.on=on; bReal.classList.toggle('on',on);
@@ -6355,18 +6396,43 @@ HOOK.render=(frame={})=>{
   if(!R.on){ renderer.render(scene,camera); lastRenderedHadAO=false; }
   else {
     sky.position.copy(camera.position);
-    const s=R.comp.ssao, u=s.ssaoMaterial.uniforms, d=s.depthRenderMaterial.uniforms;
-    u.cameraNear.value=d.cameraNear.value=camera.near; u.cameraFar.value=d.cameraFar.value=camera.far;
-    u.cameraProjectionMatrix.value.copy(camera.projectionMatrix); u.cameraInverseProjectionMatrix.value.copy(camera.projectionMatrixInverse);
+    const s=R.comp.ssao, u=s.ssaoMaterial.uniforms, d=s.depthRenderMaterial.uniforms, A=R.comp.acc;
+    const prep=()=>{ u.cameraNear.value=d.cameraNear.value=camera.near; u.cameraFar.value=d.cameraFar.value=camera.far;
+      u.cameraProjectionMatrix.value.copy(camera.projectionMatrix); u.cameraInverseProjectionMatrix.value.copy(camera.projectionMatrixInverse); };
     const walk=W.on; s.kernelRadius=walk?1.4:Math.max(1.1,camera.position.distanceTo(controls.target)*0.03);
     s.maxDistance=walk?0.012:0.004; s.minDistance=walk?0.00005:0.00002;
     R.comp.fin.uniforms.exposure.value=EXPQ?EXPQ:0.74;
-    usedAO=frame.forceAO!==undefined?!!frame.forceAO:qualityLevel===0||(!!frame.settled&&!lastRenderedHadAO);
-    R.comp.renderPass.enabled=!usedAO; s.enabled=usedAO; lastRenderedHadAO=usedAO;
-    R.comp.comp.render();
+    const still=!!A&&!!frame.settled&&frame.forceAO===undefined&&!frame.benchmark;
+    if(!still){ ACC.n=0; ACC.done=false; }
+    if(still&&ACC.done) return {ao:true,settledAO:true,level:qualityLevel};   // finished still stays on screen
+    if(!still||ACC.n===0){
+      usedAO=frame.forceAO!==undefined?!!frame.forceAO:qualityLevel===0||!!frame.settled;
+      R.comp.renderPass.enabled=!usedAO; s.enabled=usedAO; lastRenderedHadAO=usedAO;
+      if(A){ A.enabled=still; A.mode='capture'; }
+      prep(); R.comp.comp.render();
+      if(still){ ACC.n=1; A.k=0; ACC.j=0; lastRenderedAt=0; return {ao:true,settledAO:false,level:qualityLevel}; }
+    } else {
+      R.comp.renderPass.enabled=false; s.enabled=true; lastRenderedHadAO=true; A.enabled=true; A.mode='acc';
+      const pr=renderer.getPixelRatio(), sp=sun.position.clone(), si=sun.intensity, sc0=sun.color.getHex(), hi=hemi?hemi.intensity:0;
+      const dv=sun.position.clone().sub(sun.target.position), len=dv.length(), dn=dv.clone().normalize();
+      const e1=new THREE.Vector3(0,1,0).cross(dn).normalize(), e2=dn.clone().cross(e1), dir=new THREE.Vector3();
+      setEnv(ACC.env); if(hemi) hemi.intensity=hi*ACC.fill;
+      for(let k=0;k<2;k++){ const j=++ACC.j;
+        camera.setViewOffset(innerWidth,innerHeight,(halton(j,2)-.5)/pr,(halton(j,3)-.5)/pr,innerWidth,innerHeight);
+        if(k===0){ const a=halton(j,5)*2*Math.PI, r=Math.sqrt(halton(j,7))*Math.tan(ACC.sunR)*len;
+          sun.position.copy(sp).addScaledVector(e1,Math.cos(a)*r).addScaledVector(e2,Math.sin(a)*r);
+          sun.intensity=si*2*ACC.sunK; sun.color.setHex(sc0); R.refit(); }
+        else { const m=(j>>1)+1, a=halton(m,2)*2*Math.PI, rr=Math.sqrt(halton(m,3)*0.97);
+          dir.set(rr*Math.cos(a),Math.sqrt(1-rr*rr),rr*Math.sin(a));
+          sun.position.copy(sun.target.position).addScaledVector(dir,len); sun.intensity=ACC.skyI*2; sun.color.setHex(0xcfdcef); R.fit(0,0,null); }
+        renderer.shadowMap.needsUpdate=true; A.w=Math.min(1,Math.max(0,(ACC.n-3)/5)); prep(); R.comp.comp.render(); }
+      camera.clearViewOffset(); sun.position.copy(sp); sun.intensity=si; sun.color.setHex(sc0); if(hemi) hemi.intensity=hi; setEnv(1); R.refit();
+      lastRenderedAt=0; ACC.n++; if(ACC.n>ACC.N) ACC.done=true;
+      return {ao:true,settledAO:ACC.done,level:qualityLevel};
+    }
   }
   if(!frame.benchmark) observeFrame(performance.now());
-  return {ao:usedAO,settledAO:usedAO&&!!frame.settled,level:qualityLevel};
+  return {ao:usedAO,settledAO:usedAO&&!!frame.settled&&!(R.comp&&R.comp.acc),level:qualityLevel};
 };
 
 // sun shadow fit: tight to the house, and tighter around the viewer up close, so shadow edges stay smooth instead of stair-stepped
@@ -6391,7 +6457,7 @@ HOOK.render=(frame={})=>{
     sun.shadow.normalBias=Math.max(0.012,Math.max(x1-x0,y1-y0)/SZ*0.7);
     renderer.shadowMap.needsUpdate=true; cur={x:cx,z:cz,R};
   };
-  fit(0,0,null);
+  fit(0,0,null); R.fit=fit; R.refit=()=>fit(cur.x,cur.z,cur.R);
   const inner=HOOK.render;
   HOOK.render=(frame={})=>{ const now=performance.now();
     const walk=W.on, f=walk?camera.position:controls.target, dist=walk?0:camera.position.distanceTo(controls.target);
@@ -6816,9 +6882,10 @@ const THUMBS={"Jennifer Sofa": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABA
   const tpl=new Map(); for(const it of base){ const n=it.userData.info.name; if(isF(it)&&!tpl.has(n)) tpl.set(n,it); }
   for(const it of base) if(it.userData.inventory) infoItems.splice(infoItems.indexOf(it),1);   // panel-only products: template kept off the scene and out of the hover list
   const strip=s=>{ const d=document.createElement('div'); d.innerHTML=s; return d.textContent; };
-  const DEF={"moved":{"Del Mar Chaise Lounge#0":[62.153,3.753,-1.883,-0.2618],"RH Rocco Rectangular Coffee Table#0":[55.238,3.753,4.923,0],"Modena Slipcovered Modular Slope Arm 6-Piece U-Chaise Sectional#0":[5.581,3.753,-3.516,0],"Castlery Dawson Bed, King#0":[-5.81,16.833,10.945,-3.1416],"Montecito Trestle Rectangular Dining Table#0":[42.353,3.753,5.412,0]},"removed":["RH Ond&eacute; Sofa#0","Anthropologie Gleaming Primrose 7' Floor Mirror#0"],"added":[{"id":"nmwym5rou","name":"Jennifer Low Back Sofa (Caramel)","par":"scene","p":[55.544,3.753,11.071,0]}]};   // the owner's layout: used until they save their own in this browser, and by Reset layout
+  const DEF={"moved":{"Del Mar Chaise Lounge#0":[62.153,3.753,-1.883,-0.2618],"RH Rocco Rectangular Coffee Table#0":[55.238,3.753,4.923,0],"Modena Slipcovered Modular Slope Arm 6-Piece U-Chaise Sectional#0":[5.581,3.753,-3.516,0],"Castlery Dawson Bed, King#0":[-5.81,16.833,10.945,-3.1416],"Montecito Trestle Rectangular Dining Table#0":[42.353,3.753,3.412,1.5708],"Aurelie Fabric Dining Side Chair#0":[40.144,3.753,5.495,1.5708],"Aurelie Fabric Dining Side Chair#1":[44.561,3.753,5.495,-1.5708],"Aurelie Fabric Dining Side Chair#2":[40.144,3.753,3.412,1.5708],"Aurelie Fabric Dining Side Chair#3":[44.561,3.753,3.412,-1.5708],"Aurelie Fabric Dining Side Chair#4":[40.144,3.753,1.329,1.5708],"Aurelie Fabric Dining Side Chair#5":[44.561,3.753,1.329,-1.5708],"Aurelie Track Arm Fabric Dining Armchair#0":[42.353,3.753,7.516,-3.1416],"Aurelie Track Arm Fabric Dining Armchair#1":[42.353,3.753,-0.692,0.0]},"removed":["RH Ond&eacute; Sofa#0","Anthropologie Gleaming Primrose 7' Floor Mirror#0"],"added":[{"id":"nmwym5rou","name":"Jennifer Low Back Sofa (Caramel)","par":"scene","p":[55.544,3.753,11.071,0]}],"rev":2};   // the owner's layout: used until they save their own in this browser, and by Reset layout
   const copy=o=>JSON.parse(JSON.stringify(o));
-  let state={moved:{},removed:[],added:[]}; try{ state=Object.assign(state,copy(DEF),JSON.parse(localStorage.getItem(KEY)||'{}')); }catch(e){}
+  let state={moved:{},removed:[],added:[]}; try{ const st=JSON.parse(localStorage.getItem(KEY)||'{}'); state=Object.assign(state,copy(DEF),st);
+    if(localStorage.getItem(KEY)&&(st.rev||1)<2){ for(const k in DEF.moved) if(/Montecito|Aurelie/.test(k)) state.moved[k]=DEF.moved[k]; state.rev=DEF.rev; localStorage.setItem(KEY,JSON.stringify(state)); } }catch(e){}   // rev 2: dining set turned perpendicular to the windows
   try{ const v1=!localStorage.getItem(KEY)&&JSON.parse(localStorage.getItem('home3d.layout.v1')||'null');   // carry over a layout saved with the old index ids
     if(v1){ const OLD=["Entry coat closet — custom closet system", "Anthropologie Gleaming Primrose 7' Floor Mirror", "RH Ond&eacute; Sofa", "Del Mar Chaise Lounge", "Del Mar Chaise Lounge", "Modena Slipcovered Modular Slope Arm 6-Piece U-Chaise Sectional", "RH Rocco Rectangular Coffee Table", "Montecito Trestle Rectangular Dining Table", "Aurelie Fabric Dining Side Chair", "Aurelie Fabric Dining Side Chair", "Aurelie Fabric Dining Side Chair", "Aurelie Fabric Dining Side Chair", "Aurelie Fabric Dining Side Chair", "Aurelie Fabric Dining Side Chair", "Aurelie Track Arm Fabric Dining Armchair", "Aurelie Track Arm Fabric Dining Armchair"], c={}, map={}; OLD.forEach((n,i)=>{ c[n]=c[n]||0; map['o'+i]=n+'#'+c[n]++; });
       for(const k in v1.moved||{}) if(map[k]) state.moved[map[k]]=v1.moved[k]; state.removed=(v1.removed||[]).map(k=>map[k]).filter(Boolean); state.added=v1.added||[];
@@ -6843,10 +6910,10 @@ const THUMBS={"Jennifer Sofa": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABA
   const load=st=>{ select(null);
     for(const a of state.added){ const c=infoItems.find(i=>i.userData.fid===a.id); if(c){ c.parent&&c.parent.remove(c); infoItems.splice(infoItems.indexOf(c),1); } }
     for(const [it,o] of orig){ if(it.userData.inventory) continue; it.position.copy(o.p); it.rotation.y=o.r; delete it.userData.top; if(!it.parent&&o.par){ o.par.add(it); if(!infoItems.includes(it)) infoItems.push(it); } }
-    state={moved:st.moved||{},removed:st.removed||[],added:st.added||[]}; save(); apply(); };
+    state={moved:st.moved||{},removed:st.removed||[],added:st.added||[],rev:DEF.rev}; save(); apply(); };
   // selection outline
   const box=new THREE.Box3Helper(new THREE.Box3(),0xf2b632); box.material.depthTest=false; box.renderOrder=10; box.visible=false; box.userData.noCollide=true; scene.add(box);
-  let sel=null; const fit=()=>{ if(!sel){ box.visible=false; return; } box.box.setFromObject(sel); box.visible=true; selName.textContent=strip(sel.userData.info.name); };
+  let sel=null; const fit=()=>{ if(window.requestRender) window.requestRender(); if(!sel){ box.visible=false; return; } box.box.setFromObject(sel); box.visible=true; selName.textContent=strip(sel.userData.info.name); };
   const select=it=>{ sel=it; selBar.style.display=it?'flex':'none'; fit(); };
   // panel UI
   const st=document.createElement('style'); st.textContent=`
